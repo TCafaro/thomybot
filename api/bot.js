@@ -227,10 +227,17 @@ export default async function handler(req, res) {
 
     // Handle PING from Discord (verification request)
     // Discord requires: 200 response with { type: 1 } and valid Content-Type header
+    // Must respond synchronously in the same request
     if (message.type === InteractionType.PING) {
       console.log("Received PING from Discord - responding with PONG");
+      // Use literal 1 to match Discord's exact requirement
+      const pongResponse = { type: InteractionResponseType.PONG };
+      console.log("Sending PONG response:", JSON.stringify(pongResponse));
+      // Set headers before sending response
       res.setHeader("Content-Type", "application/json");
-      return res.status(200).json({ type: InteractionResponseType.PONG });
+      // Send response and end immediately
+      res.status(200).json(pongResponse);
+      return;
     }
 
     // Handle APPLICATION_COMMAND interactions
