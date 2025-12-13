@@ -1,3 +1,5 @@
+// SOLO PARA USAR EN LOCAL. PARA DESPLEGAR, USAR API/BOT.JS
+
 import dotenv from "dotenv";
 dotenv.config();
 

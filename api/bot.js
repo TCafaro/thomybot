@@ -1,0 +1,356 @@
+import {
+  InteractionType,
+  InteractionResponseType,
+  verifyKey,
+} from "discord-interactions";
+
+// Function to parse dice notation with multiple dice types and modifiers
+// e.g., "1d20+4+2d8+3+1" or "3d20+7"
+function parseDiceNotation(diceString) {
+  // Remove all whitespace and convert to lowercase
+  diceString = diceString.replace(/\s/g, "").toLowerCase();
+
+  // Split by + signs
+  const parts = diceString.split("+").filter((part) => part.length > 0);
+
+  if (parts.length === 0) {
+    return null;
+  }
+
+  const diceExpressions = [];
+  const modifiers = [];
+
+  for (const part of parts) {
+    // Check if it's a dice expression (contains 'd')
+    if (part.includes("d")) {
+      const diceMatch = part.match(/^(\d+)d(\d+)$/);
+      if (!diceMatch) {
+        return null; // Invalid dice format
+      }
+
+      const numDice = parseInt(diceMatch[1], 10);
+      const numFaces = parseInt(diceMatch[2], 10);
+
+      // Validate
+      if (numDice < 1 || numDice > 100) {
+        return null; // Reasonable limit
+      }
+      if (numFaces < 1 || numFaces > 1000) {
+        return null; // Reasonable limit
+      }
+
+      diceExpressions.push({ numDice, numFaces });
+    } else {
+      // It's a modifier (just a number)
+      const modifier = parseInt(part, 10);
+      if (isNaN(modifier)) {
+        return null; // Invalid modifier
+      }
+      modifiers.push(modifier);
+    }
+  }
+
+  // Must have at least one dice expression or one modifier
+  if (diceExpressions.length === 0 && modifiers.length === 0) {
+    return null;
+  }
+
+  return { diceExpressions, modifiers };
+}
+
+// Function to parse advantage/disadvantage parameter
+// Returns { type: 'ventaja'|'desventaja'|null, extraRolls: number }
+function parseAdvantage(ventajaStr, desventajaStr) {
+  if (ventajaStr && desventajaStr) {
+    return null; // Can't have both
+  }
+
+  if (ventajaStr) {
+    const trimmed = ventajaStr.trim().toLowerCase();
+
+    // Check if it's just a number (e.g., "2" when user types ventaja:2)
+    const numMatch = trimmed.match(/^(\d+)$/);
+    if (numMatch) {
+      const extraRolls = parseInt(numMatch[1], 10);
+      return { type: "ventaja", extraRolls };
+    }
+
+    // Check if it's "ventaja" (default to 1 extra roll)
+    if (trimmed === "ventaja") {
+      return { type: "ventaja", extraRolls: 1 }; // 1 extra = 2 total
+    }
+
+    // Try to parse "ventaja N" (for backwards compatibility)
+    const match = trimmed.match(/^ventaja\s+(\d+)$/);
+    if (match) {
+      const extraRolls = parseInt(match[1], 10);
+      return { type: "ventaja", extraRolls };
+    }
+    return null;
+  }
+
+  if (desventajaStr) {
+    const trimmed = desventajaStr.trim().toLowerCase();
+
+    // Check if it's just a number (e.g., "2" when user types desventaja:2)
+    const numMatch = trimmed.match(/^(\d+)$/);
+    if (numMatch) {
+      const extraRolls = parseInt(numMatch[1], 10);
+      return { type: "desventaja", extraRolls };
+    }
+
+    // Check if it's "desventaja" (default to 1 extra roll)
+    if (trimmed === "desventaja") {
+      return { type: "desventaja", extraRolls: 1 }; // 1 extra = 2 total
+    }
+
+    // Try to parse "desventaja N" (for backwards compatibility)
+    const match = trimmed.match(/^desventaja\s+(\d+)$/);
+    if (match) {
+      const extraRolls = parseInt(match[1], 10);
+      return { type: "desventaja", extraRolls };
+    }
+    return null;
+  }
+
+  return null;
+}
+
+// Function to roll dice
+function rollDice(numDice, numFaces) {
+  const rolls = [];
+  for (let i = 0; i < numDice; i++) {
+    rolls.push(Math.floor(Math.random() * numFaces) + 1);
+  }
+  return rolls;
+}
+
+// Function to roll dice with advantage/disadvantage
+// Returns { allRollSets: array of roll arrays, selectedIndex: index of kept roll set }
+function rollDiceWithAdvantage(numDice, numFaces, advantageType, extraRolls) {
+  const totalRolls = 1 + extraRolls; // Original + extra
+  const allRollSets = [];
+
+  // Roll multiple times
+  for (let i = 0; i < totalRolls; i++) {
+    allRollSets.push(rollDice(numDice, numFaces));
+  }
+
+  // Calculate sums for each roll set
+  const sums = allRollSets.map((rolls) => rolls.reduce((a, b) => a + b, 0));
+
+  let selectedIndex;
+  if (advantageType === "ventaja") {
+    // Find index with highest sum
+    selectedIndex = sums.reduce(
+      (maxIdx, sum, idx) => (sum > sums[maxIdx] ? idx : maxIdx),
+      0
+    );
+  } else {
+    // desventaja - find index with lowest sum
+    selectedIndex = sums.reduce(
+      (minIdx, sum, idx) => (sum < sums[minIdx] ? idx : minIdx),
+      0
+    );
+  }
+
+  return { allRollSets, selectedIndex };
+}
+
+// Helper function to get raw body from request stream
+function getRawBody(req) {
+  return new Promise((resolve, reject) => {
+    let bodyChunks = [];
+    req.on("data", (chunk) => bodyChunks.push(chunk));
+    req.on("end", () => {
+      const rawBody = Buffer.concat(bodyChunks).toString("utf8");
+      resolve(rawBody);
+    });
+    req.on("error", reject);
+  });
+}
+
+export default async function handler(req, res) {
+  // Only handle POST requests
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  try {
+    // Get raw body for signature verification
+    const rawBody = await getRawBody(req);
+
+    // Verify the request signature
+    const signature = req.headers["x-signature-ed25519"];
+    const timestamp = req.headers["x-signature-timestamp"];
+
+    const isValidRequest = verifyKey(
+      rawBody,
+      signature,
+      timestamp,
+      process.env.DISCORD_PUBLIC_KEY
+    );
+
+    if (!isValidRequest) {
+      return res.status(401).json({ error: "Bad request signature" });
+    }
+
+    // Parse the body after verification
+    const message = JSON.parse(rawBody);
+
+    // Handle PING from Discord
+    if (message.type === InteractionType.PING) {
+      return res.status(200).json({ type: InteractionResponseType.PONG });
+    }
+
+    // Handle APPLICATION_COMMAND interactions
+    if (message.type === InteractionType.APPLICATION_COMMAND) {
+      const { name, options } = message.data;
+
+      if (name === "tirar") {
+        try {
+          // Extract options
+          const diceString = options?.find(
+            (opt) => opt.name === "dados"
+          )?.value;
+          const ventajaStr = options?.find(
+            (opt) => opt.name === "ventaja"
+          )?.value;
+          const desventajaStr = options?.find(
+            (opt) => opt.name === "desventaja"
+          )?.value;
+
+          if (!diceString) {
+            return res.status(200).json({
+              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: {
+                content:
+                  "❌ Falta el parámetro 'dados'. Usa: `/tirar dados:1d20`",
+                flags: 64, // EPHEMERAL
+              },
+            });
+          }
+
+          // Parse the dice notation
+          const parsed = parseDiceNotation(diceString);
+
+          if (!parsed) {
+            return res.status(200).json({
+              type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+              data: {
+                content:
+                  "❌ Formato inválido. Usa el formato: `NdY` o `NdY+X` o múltiples dados como `1d20+4+2d8+3+1`",
+                flags: 64, // EPHEMERAL
+              },
+            });
+          }
+
+          // Parse advantage/disadvantage
+          const advantage = parseAdvantage(ventajaStr, desventajaStr);
+          if (ventajaStr || desventajaStr) {
+            if (!advantage) {
+              return res.status(200).json({
+                type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+                data: {
+                  content:
+                    "❌ Formato inválido de ventaja/desventaja. Usa: un número (ej: `2`), `ventaja`, o `desventaja`",
+                  flags: 64, // EPHEMERAL
+                },
+              });
+            }
+          }
+
+          // Roll all dice expressions
+          const allRollData = []; // Array of { rolls, allRollSets, selectedIndex } or just { rolls }
+          let total = 0;
+
+          for (const diceExpr of parsed.diceExpressions) {
+            if (advantage) {
+              // Roll with advantage/disadvantage
+              const result = rollDiceWithAdvantage(
+                diceExpr.numDice,
+                diceExpr.numFaces,
+                advantage.type,
+                advantage.extraRolls
+              );
+              allRollData.push({
+                hasAdvantage: true,
+                allRollSets: result.allRollSets,
+                selectedIndex: result.selectedIndex,
+              });
+              // Use the selected roll set for total
+              const selectedRolls = result.allRollSets[result.selectedIndex];
+              total += selectedRolls.reduce((a, b) => a + b, 0);
+            } else {
+              // Normal roll
+              const rolls = rollDice(diceExpr.numDice, diceExpr.numFaces);
+              allRollData.push({ hasAdvantage: false, rolls });
+              total += rolls.reduce((a, b) => a + b, 0);
+            }
+          }
+
+          // Add all modifiers
+          for (const modifier of parsed.modifiers) {
+            total += modifier;
+          }
+
+          // Format the response
+          const responseParts = [];
+
+          // Add all dice rolls
+          for (const rollData of allRollData) {
+            if (rollData.hasAdvantage) {
+              // Format: [roll1], [roll2], **[selectedRoll]**
+              const formattedRolls = rollData.allRollSets.map((rolls, idx) => {
+                const rollStr = `[${rolls.join(", ")}]`;
+                return idx === rollData.selectedIndex
+                  ? `**${rollStr}**`
+                  : rollStr;
+              });
+              responseParts.push(formattedRolls.join(", "));
+            } else {
+              responseParts.push(`[${rollData.rolls.join(", ")}]`);
+            }
+          }
+
+          // Add all modifiers
+          for (const modifier of parsed.modifiers) {
+            responseParts.push(modifier.toString());
+          }
+
+          // Join with + and add total
+          let response = responseParts.join(" + ");
+          response += ` = **${total}**`;
+
+          // Create embed with green border for successful roll
+          const embed = {
+            description: response,
+            color: 0x00d26a, // Green color
+          };
+
+          return res.status(200).json({
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              embeds: [embed],
+            },
+          });
+        } catch (error) {
+          console.error("Error processing /tirar command:", error);
+          return res.status(200).json({
+            type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: {
+              content: "❌ Ocurrió un error al procesar el comando.",
+              flags: 64, // EPHEMERAL
+            },
+          });
+        }
+      }
+    }
+
+    // Unknown interaction type
+    return res.status(400).json({ error: "Unknown interaction type" });
+  } catch (error) {
+    console.error("Error handling request:", error);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+}
