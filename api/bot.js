@@ -157,16 +157,23 @@ function rollDiceWithAdvantage(numDice, numFaces, advantageType, extraRolls) {
   return { allRollSets, selectedIndex };
 }
 
-// Helper function to get raw body from request stream
-function getRawBody(req) {
+// Helper to get raw body from request stream
+// This is critical for Discord signature verification
+async function getRawBodyString(req) {
   return new Promise((resolve, reject) => {
-    let bodyChunks = [];
-    req.on("data", (chunk) => bodyChunks.push(chunk));
-    req.on("end", () => {
-      const rawBody = Buffer.concat(bodyChunks).toString("utf8");
-      resolve(rawBody);
+    let body = "";
+
+    req.on("data", (chunk) => {
+      body += chunk.toString("utf8");
     });
-    req.on("error", reject);
+
+    req.on("end", () => {
+      resolve(body);
+    });
+
+    req.on("error", (err) => {
+      reject(err);
+    });
   });
 }
 
@@ -178,11 +185,21 @@ export default async function handler(req, res) {
 
   try {
     // Get raw body for signature verification
-    const rawBody = await getRawBody(req);
+    const rawBody = await getRawBodyString(req);
 
     // Verify the request signature
     const signature = req.headers["x-signature-ed25519"];
     const timestamp = req.headers["x-signature-timestamp"];
+
+    if (!signature || !timestamp) {
+      console.error("Missing signature headers");
+      return res.status(401).json({ error: "Bad request signature" });
+    }
+
+    if (!process.env.DISCORD_PUBLIC_KEY) {
+      console.error("DISCORD_PUBLIC_KEY not set");
+      return res.status(500).json({ error: "Server configuration error" });
+    }
 
     const isValidRequest = verifyKey(
       rawBody,
@@ -192,14 +209,16 @@ export default async function handler(req, res) {
     );
 
     if (!isValidRequest) {
+      console.error("Invalid request signature");
       return res.status(401).json({ error: "Bad request signature" });
     }
 
     // Parse the body after verification
     const message = JSON.parse(rawBody);
 
-    // Handle PING from Discord
+    // Handle PING from Discord (verification request)
     if (message.type === InteractionType.PING) {
+      console.log("Received PING from Discord");
       return res.status(200).json({ type: InteractionResponseType.PONG });
     }
 
