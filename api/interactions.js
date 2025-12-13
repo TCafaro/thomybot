@@ -232,7 +232,8 @@ export default async function handler(req, res) {
     );
 
     // Verify the signature using discord-interactions library
-    const isValidRequest = verifyKey(
+    // IMPORTANT: verifyKey is async and must be awaited!
+    const isValidRequest = await verifyKey(
       rawBody,
       signature,
       timestamp,
@@ -264,10 +265,8 @@ export default async function handler(req, res) {
       const pongResponse = { type: 1 };
       console.log("Sending PONG response:", JSON.stringify(pongResponse));
 
-      // Set headers explicitly and send response
-      res.setHeader("Content-Type", "application/json");
-      res.status(200);
-      res.end(JSON.stringify(pongResponse));
+      // Send response with explicit status 200 and Content-Type
+      res.status(200).json(pongResponse);
       return;
     }
 
