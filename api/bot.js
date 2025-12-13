@@ -192,6 +192,8 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: "Missing request body" });
     }
 
+    console.log("Raw body received, length:", rawBody.length);
+
     // Verify the request signature
     const signature = req.headers["x-signature-ed25519"];
     const timestamp = req.headers["x-signature-timestamp"];
@@ -209,6 +211,15 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: "Server configuration error" });
     }
 
+    // Log public key length for debugging (first 10 chars only for security)
+    const publicKeyPreview = process.env.DISCORD_PUBLIC_KEY.substring(0, 10);
+    console.log(
+      "Public key preview:",
+      publicKeyPreview + "...",
+      "Length:",
+      process.env.DISCORD_PUBLIC_KEY.length
+    );
+
     // Verify the signature using discord-interactions library
     const isValidRequest = verifyKey(
       rawBody,
@@ -218,12 +229,20 @@ export default async function handler(req, res) {
     );
 
     if (!isValidRequest) {
-      console.error("Invalid request signature - verification failed");
+      console.error("Invalid request signature - verification failed", {
+        rawBodyLength: rawBody.length,
+        hasSignature: !!signature,
+        hasTimestamp: !!timestamp,
+        hasPublicKey: !!process.env.DISCORD_PUBLIC_KEY,
+      });
       return res.status(401).json({ error: "Bad request signature" });
     }
 
+    console.log("Signature verification passed");
+
     // Parse the body after verification
     const message = JSON.parse(rawBody);
+    console.log("Parsed message type:", message.type);
 
     // Handle PING from Discord (verification request)
     // Discord requires: 200 response with { type: 1 } and valid Content-Type header
@@ -231,13 +250,12 @@ export default async function handler(req, res) {
     if (message.type === InteractionType.PING) {
       console.log("Received PING from Discord - responding with PONG");
       // Use literal 1 to match Discord's exact requirement
-      const pongResponse = { type: InteractionResponseType.PONG };
-      console.log("Sending PONG response:", JSON.stringify(pongResponse));
-      // Set headers before sending response
-      res.setHeader("Content-Type", "application/json");
-      // Send response and end immediately
-      res.status(200).json(pongResponse);
-      return;
+      const pongResponse = { type: 1 };
+      const pongResponseString = JSON.stringify(pongResponse);
+      console.log("Sending PONG response:", pongResponseString);
+
+      // Send response - use res.json() which automatically sets Content-Type
+      return res.status(200).json(pongResponse);
     }
 
     // Handle APPLICATION_COMMAND interactions
