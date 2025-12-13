@@ -3,6 +3,7 @@ import {
   InteractionResponseType,
   verifyKey,
 } from "discord-interactions";
+import getRawBody from "raw-body";
 
 // Function to parse dice notation with multiple dice types and modifiers
 // e.g., "1d20+4+2d8+3+1" or "3d20+7"
@@ -160,21 +161,31 @@ function rollDiceWithAdvantage(numDice, numFaces, advantageType, extraRolls) {
 // Helper to get raw body from request stream
 // This is critical for Discord signature verification
 async function getRawBodyString(req) {
-  return new Promise((resolve, reject) => {
-    let body = "";
-
-    req.on("data", (chunk) => {
-      body += chunk.toString("utf8");
+  try {
+    // Try using raw-body package first (more reliable)
+    const body = await getRawBody(req, {
+      encoding: "utf8",
+      limit: "1mb",
     });
+    return typeof body === "string" ? body : body.toString("utf8");
+  } catch (error) {
+    // Fallback to stream reading
+    return new Promise((resolve, reject) => {
+      let body = "";
 
-    req.on("end", () => {
-      resolve(body);
-    });
+      req.on("data", (chunk) => {
+        body += chunk.toString("utf8");
+      });
 
-    req.on("error", (err) => {
-      reject(err);
+      req.on("end", () => {
+        resolve(body);
+      });
+
+      req.on("error", (err) => {
+        reject(err);
+      });
     });
-  });
+  }
 }
 
 export default async function handler(req, res) {
@@ -249,12 +260,15 @@ export default async function handler(req, res) {
     // Must respond synchronously in the same request
     if (message.type === InteractionType.PING) {
       console.log("Received PING from Discord - responding with PONG");
-      // Use literal 1 to match Discord's exact requirement
+      // Discord requires exactly { type: 1 }
       const pongResponse = { type: 1 };
       console.log("Sending PONG response:", JSON.stringify(pongResponse));
 
-      // Use res.send() like in the working example - it automatically sets Content-Type
-      return res.send(pongResponse);
+      // Set headers explicitly and send response
+      res.setHeader("Content-Type", "application/json");
+      res.status(200);
+      res.end(JSON.stringify(pongResponse));
+      return;
     }
 
     // Handle APPLICATION_COMMAND interactions
