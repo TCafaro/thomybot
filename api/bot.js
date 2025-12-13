@@ -251,11 +251,10 @@ export default async function handler(req, res) {
       console.log("Received PING from Discord - responding with PONG");
       // Use literal 1 to match Discord's exact requirement
       const pongResponse = { type: 1 };
-      const pongResponseString = JSON.stringify(pongResponse);
-      console.log("Sending PONG response:", pongResponseString);
+      console.log("Sending PONG response:", JSON.stringify(pongResponse));
 
-      // Send response - use res.json() which automatically sets Content-Type
-      return res.status(200).json(pongResponse);
+      // Use res.send() like in the working example - it automatically sets Content-Type
+      return res.send(pongResponse);
     }
 
     // Handle APPLICATION_COMMAND interactions
