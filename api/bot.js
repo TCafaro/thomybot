@@ -184,23 +184,32 @@ export default async function handler(req, res) {
   }
 
   try {
-    // Get raw body for signature verification
+    // Get raw body for signature verification (must be string, not bytes)
     const rawBody = await getRawBodyString(req);
+
+    if (!rawBody || rawBody.length === 0) {
+      console.error("Empty or missing request body");
+      return res.status(400).json({ error: "Missing request body" });
+    }
 
     // Verify the request signature
     const signature = req.headers["x-signature-ed25519"];
     const timestamp = req.headers["x-signature-timestamp"];
 
     if (!signature || !timestamp) {
-      console.error("Missing signature headers");
+      console.error("Missing signature headers", {
+        hasSignature: !!signature,
+        hasTimestamp: !!timestamp,
+      });
       return res.status(401).json({ error: "Bad request signature" });
     }
 
     if (!process.env.DISCORD_PUBLIC_KEY) {
-      console.error("DISCORD_PUBLIC_KEY not set");
+      console.error("DISCORD_PUBLIC_KEY not set in environment variables");
       return res.status(500).json({ error: "Server configuration error" });
     }
 
+    // Verify the signature using discord-interactions library
     const isValidRequest = verifyKey(
       rawBody,
       signature,
@@ -209,7 +218,7 @@ export default async function handler(req, res) {
     );
 
     if (!isValidRequest) {
-      console.error("Invalid request signature");
+      console.error("Invalid request signature - verification failed");
       return res.status(401).json({ error: "Bad request signature" });
     }
 
@@ -217,8 +226,10 @@ export default async function handler(req, res) {
     const message = JSON.parse(rawBody);
 
     // Handle PING from Discord (verification request)
+    // Discord requires: 200 response with { type: 1 } and valid Content-Type header
     if (message.type === InteractionType.PING) {
-      console.log("Received PING from Discord");
+      console.log("Received PING from Discord - responding with PONG");
+      res.setHeader("Content-Type", "application/json");
       return res.status(200).json({ type: InteractionResponseType.PONG });
     }
 
