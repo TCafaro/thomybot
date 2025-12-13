@@ -31,6 +31,14 @@ const commands = [
           "Desventaja: número (ej: 2) o 'desventaja' para rodar N+1 veces y quedarse con el peor resultado"
         )
         .setRequired(false)
+    )
+    .addStringOption((option) =>
+      option
+        .setName("mensaje")
+        .setDescription(
+          "Mensaje opcional que se mostrará antes del resultado (ej: 'Ataque con ballesta')"
+        )
+        .setRequired(false)
     ),
 ].map((command) => command.toJSON());
 

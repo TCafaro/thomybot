@@ -286,6 +286,7 @@ export default async function handler(req, res) {
           const desventajaStr = options?.find(
             (opt) => opt.name === "desventaja"
           )?.value;
+          const mensaje = options?.find((opt) => opt.name === "mensaje")?.value;
 
           if (!diceString) {
             return res.status(200).json({
@@ -388,6 +389,11 @@ export default async function handler(req, res) {
           // Join with + and add total
           let response = responseParts.join(" + ");
           response += ` = **${total}**`;
+
+          // Prepend message if provided
+          if (mensaje) {
+            response = `${mensaje}: ${response}`;
+          }
 
           // Create embed with green border for successful roll
           const embed = {
