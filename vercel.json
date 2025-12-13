@@ -1,6 +1,6 @@
 {
   "functions": {
-    "interactions.js": {
+    "api/interactions.js": {
       "maxDuration": 10
     }
   }
