@@ -158,6 +158,23 @@ function rollDiceWithAdvantage(numDice, numFaces, advantageType, extraRolls) {
   return { allRollSets, selectedIndex };
 }
 
+// Function to format dice notation for display (e.g., "2d20+1d6" -> "2d20 + 1d6")
+function formatDiceNotation(parsed) {
+  const parts = [];
+  
+  // Add dice expressions
+  for (const diceExpr of parsed.diceExpressions) {
+    parts.push(`${diceExpr.numDice}d${diceExpr.numFaces}`);
+  }
+  
+  // Add modifiers
+  for (const modifier of parsed.modifiers) {
+    parts.push(modifier.toString());
+  }
+  
+  return parts.join(" + ");
+}
+
 // Helper to get raw body from request stream
 // This is critical for Discord signature verification
 async function getRawBodyString(req) {
@@ -362,20 +379,43 @@ export default async function handler(req, res) {
             total += modifier;
           }
 
+          // Build the response prefix
+          let responsePrefix = "";
+          
+          // Add message if provided
+          if (mensaje) {
+            responsePrefix += `${mensaje}. `;
+          }
+          
+          // Add "Tirando" with formatted dice notation
+          responsePrefix += `Tirando ${formatDiceNotation(parsed)}`;
+          
+          // Add advantage/disadvantage if present
+          if (advantage) {
+            const count = advantage.extraRolls; // Number of extra rolls
+            if (advantage.type === "ventaja") {
+              responsePrefix += count === 1 ? " con ventaja" : ` con ${count} ventajas`;
+            } else {
+              responsePrefix += count === 1 ? " con desventaja" : ` con ${count} desventajas`;
+            }
+          }
+          
+          responsePrefix += ": ";
+
           // Format the response
           const responseParts = [];
 
           // Add all dice rolls
           for (const rollData of allRollData) {
             if (rollData.hasAdvantage) {
-              // Format: [roll1], [roll2], **[selectedRoll]**
+              // Format: [roll1] [roll2] **[selectedRoll]**
               const formattedRolls = rollData.allRollSets.map((rolls, idx) => {
                 const rollStr = `[${rolls.join(", ")}]`;
                 return idx === rollData.selectedIndex
                   ? `**${rollStr}**`
                   : rollStr;
               });
-              responseParts.push(formattedRolls.join(", "));
+              responseParts.push(formattedRolls.join(" "));
             } else {
               responseParts.push(`[${rollData.rolls.join(", ")}]`);
             }
@@ -387,13 +427,8 @@ export default async function handler(req, res) {
           }
 
           // Join with + and add total
-          let response = responseParts.join(" + ");
+          let response = responsePrefix + responseParts.join(" + ");
           response += ` = **${total}**`;
-
-          // Prepend message if provided
-          if (mensaje) {
-            response = `${mensaje}: ${response}`;
-          }
 
           // Create embed with green border for successful roll
           const embed = {
