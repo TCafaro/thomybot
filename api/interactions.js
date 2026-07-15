@@ -4,7 +4,7 @@ import {
   verifyKey,
 } from "discord-interactions";
 import getRawBody from "raw-body";
-
+import { EmbedBuilder } from "discord.js"; 
 
 // Function to parse dice notation with multiple dice types and modifiers
 // e.g., "1d20-4+2d8+3*1" or "3d20+7"
@@ -396,8 +396,8 @@ export default async function handler(req, res) {
             .setDescription(response)
             .setColor(0x00d26a);
       
-          if (mensajeStr) {
-            embed.setTitle(`📝 ${mensajeStr}`);
+          if (mensaje) {
+            embed.setTitle(`📝 ${mensaje}`);
           }
       
           await interaction.reply({ embeds: [embed] });
