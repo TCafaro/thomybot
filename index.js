@@ -56,33 +56,57 @@ const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
 // Function to parse dice notation with multiple dice types and modifiers
 // e.g., "1d20+4+2d8+3+1" or "3d20+7"
 function parseDiceNotation(diceString) {
-  // Limpiar espacios y pasar a minúsculas
+  // Remove all whitespace and convert to lowercase
   diceString = diceString.replace(/\s/g, "").toLowerCase();
 
-  // Validar que solo contenga números, la letra 'd', y operadores válidos o paréntesis
-  if (/[^0-9d+\-*x\/()]/.test(diceString)) return null;
+  // Split by + signs
+  const parts = diceString.split("+").filter((part) => part.length > 0);
 
-  // Reemplazar la 'x' por '*' para estandarizar la multiplicación
-  diceString = diceString.replace(/x/g, "*");
-
-  // Buscar todos los patrones de dados (ej: 1d20, 3d6)
-  const diceRegex = /(\d+)d(\d+)/g;
-  const diceExpressions = [];
-  let match;
-
-  while ((match = diceRegex.exec(diceString)) !== null) {
-    const numDice = parseInt(match[1], 10);
-    const numFaces = parseInt(match[2], 10);
-
-    if (numDice < 1 || numDice > 100 || numFaces < 1 || numFaces > 1000) {
-      return null; // Límites razonables
-    }
-    diceExpressions.push({ raw: match[0], numDice, numFaces });
+  if (parts.length === 0) {
+    return null;
   }
 
-  // Devolvemos la cadena limpia y la lista de dados encontrados
-  return { cleanedString: diceString, diceExpressions };
+  const diceExpressions = [];
+  const modifiers = [];
+
+  for (const part of parts) {
+    // Check if it's a dice expression (contains 'd')
+    if (part.includes("d")) {
+      const diceMatch = part.match(/^(\d+)d(\d+)$/);
+      if (!diceMatch) {
+        return null; // Invalid dice format
+      }
+
+      const numDice = parseInt(diceMatch[1], 10);
+      const numFaces = parseInt(diceMatch[2], 10);
+
+      // Validate
+      if (numDice < 1 || numDice > 100) {
+        return null; // Reasonable limit
+      }
+      if (numFaces < 1 || numFaces > 1000) {
+        return null; // Reasonable limit
+      }
+
+      diceExpressions.push({ numDice, numFaces });
+    } else {
+      // It's a modifier (just a number)
+      const modifier = parseInt(part, 10);
+      if (isNaN(modifier)) {
+        return null; // Invalid modifier
+      }
+      modifiers.push(modifier);
+    }
+  }
+
+  // Must have at least one dice expression or one modifier
+  if (diceExpressions.length === 0 && modifiers.length === 0) {
+    return null;
+  }
+
+  return { diceExpressions, modifiers };
 }
+
 // Function to parse advantage/disadvantage parameter
 // Returns { type: 'ventaja'|'desventaja'|null, extraRolls: number }
 function parseAdvantage(ventajaStr, desventajaStr) {
@@ -238,7 +262,6 @@ client.on("interactionCreate", async (interaction) => {
     const diceString = interaction.options.getString("dados");
     const ventajaStr = interaction.options.getString("ventaja");
     const desventajaStr = interaction.options.getString("desventaja");
-    const mensajeStr = interaction.options.getString("mensaje");
 
     if (!diceString) {
       await interaction.reply({
@@ -253,7 +276,8 @@ client.on("interactionCreate", async (interaction) => {
 
     if (!parsed) {
       await interaction.reply({
-        content: "❌ Formato inválido. Usa operaciones válidas como: `(1d20+4)*2`, `3d6-(2d4/2)` o `1d10*3+5`.",
+        content:
+          "❌ Formato inválido. Usa el formato: `NdY` o `NdY+X` o múltiples dados como `1d20+4+2d8+3+1`",
         ephemeral: true,
       });
       return;
@@ -264,89 +288,78 @@ client.on("interactionCreate", async (interaction) => {
     if (ventajaStr || desventajaStr) {
       if (!advantage) {
         await interaction.reply({
-          content: "❌ Formato inválido de ventaja/desventaja.",
+          content:
+            "❌ Formato inválido de ventaja/desventaja. Usa: un número (ej: `2`), `ventaja`, o `desventaja`",
           ephemeral: true,
         });
         return;
       }
     }
 
-    let finalFormulaText = parsed.cleanedString;
-    const detailsLog = [];
+    // Roll all dice expressions
+    const allRollData = []; // Array of { rolls, allRollSets, selectedIndex } or just { rolls }
+    let total = 0;
 
-    // 1. Simular y resolver cada grupo de dados primero
     for (const diceExpr of parsed.diceExpressions) {
-      let diceSum = 0;
-      let rollVisual = "";
-
       if (advantage) {
+        // Roll with advantage/disadvantage
         const result = rollDiceWithAdvantage(
           diceExpr.numDice,
           diceExpr.numFaces,
           advantage.type,
           advantage.extraRolls
         );
-        const selectedRolls = result.allRollSets[result.selectedIndex];
-        diceSum = selectedRolls.reduce((a, b) => a + b, 0);
-
-        // Formato visual: [roll1], **[selected]**
-        const formattedSets = result.allRollSets.map((rolls, idx) => {
-          const str = `[${rolls.join(", ")}]`;
-          return idx === result.selectedIndex ? `**${str}**` : str;
+        allRollData.push({
+          hasAdvantage: true,
+          allRollSets: result.allRollSets,
+          selectedIndex: result.selectedIndex,
         });
-        rollVisual = formattedSets.join(", ");
+        // Use the selected roll set for total
+        const selectedRolls = result.allRollSets[result.selectedIndex];
+        total += selectedRolls.reduce((a, b) => a + b, 0);
       } else {
+        // Normal roll
         const rolls = rollDice(diceExpr.numDice, diceExpr.numFaces);
-        diceSum = rolls.reduce((a, b) => a + b, 0);
-        rollVisual = `[${rolls.join(", ")}]`;
+        allRollData.push({ hasAdvantage: false, rolls });
+        total += rolls.reduce((a, b) => a + b, 0);
       }
-
-      // Guardamos el registro para mostrarle al usuario qué salió en cada dado
-      detailsLog.push(`${diceExpr.raw}: ${rollVisual}`);
-
-      // Reemplazamos el texto "2d6" en la fórmula por su resultado numérico real (ej: "7")
-      // Usamos un reemplazo preciso para no romper otras partes
-      finalFormulaText = finalFormulaText.replace(diceExpr.raw, diceSum);
     }
 
-    // 2. Resolver la ecuación matemática respetando paréntesis y prioridades
-    let total = 0;
-    try {
-      // new Function es seguro aquí porque parseDiceNotation ya garantizó 
-      // que finalFormulaText SOLO contiene números, (), +, -, *, /
-      total = new Function(`return Math.round(${finalFormulaText})`)();
-    } catch (mathError) {
-      await interaction.reply({
-        content: "❌ Error matemático. Revisa los paréntesis de tu fórmula.",
-        ephemeral: true,
-      });
-      return;
+    // Add all modifiers
+    for (const modifier of parsed.modifiers) {
+      total += modifier;
     }
 
-    // 3. Formatear la respuesta elegante para Discord
-    let response = "";
-    if (detailsLog.length > 0) {
-      response += `🎲 **Dados:** ${detailsLog.join(" | ")}\n`;
+    // Format the response
+    const responseParts = [];
+
+    // Add all dice rolls
+    for (const rollData of allRollData) {
+      if (rollData.hasAdvantage) {
+        // Format: [roll1], [roll2], **[selectedRoll]**
+        const formattedRolls = rollData.allRollSets.map((rolls, idx) => {
+          const rollStr = `[${rolls.join(", ")}]`;
+          return idx === rollData.selectedIndex ? `**${rollStr}**` : rollStr;
+        });
+        responseParts.push(formattedRolls.join(", "));
+      } else {
+        responseParts.push(`[${rollData.rolls.join(", ")}]`);
+      }
     }
-    
-    // Mostramos la fórmula sustituida y el total
-    // Ej: Recorrido: (15 + 4) * 2 = 38
-    const formulaFormat = parsed.cleanedString
-      .replace(/\*/g, " * ")
-      .replace(/\+/g, " + ")
-      .replace(/\-/g, " - ")
-      .replace(/\//g, " / ");
 
-    response += `🧮 **Fórmula:** \`${formulaFormat}\` ➔ \`${finalFormulaText.replace(/\*/g, "*")}\`\n`;
-    response += `🏆 **Resultado:** **${total}**`;
+    // Add all modifiers
+    for (const modifier of parsed.modifiers) {
+      responseParts.push(modifier.toString());
+    }
 
+    // Join with + and add total
+    let response = responseParts.join(" + ");
+    response += ` = **${total}**`;
+
+    // Create embed with green border for successful roll
     const embed = new EmbedBuilder()
       .setDescription(response)
-      .setColor(0x00d26a);
-
-    if (mensajeStr) {
-      embed.setTitle(`📝 ${mensajeStr}`);
-    }
+      .setColor(0x00d26a); // Green color
 
     await interaction.reply({ embeds: [embed] });
   } catch (error) {
